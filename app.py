@@ -1,21 +1,25 @@
 import os
 
-os.environ.setdefault("KERAS_BACKEND", "tensorflow")
-os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
-
-import pickle
 import numpy as np
 from flask import Flask, jsonify, request, Response
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-MODEL_PATH = os.path.join(BASE_DIR, "ANN.pkl")
 N_FEATURES = 10  # model input shape is (None, 10)
 THRESHOLD = 0.5
 
 app = Flask(__name__)
 
-with open(MODEL_PATH, "rb") as f:
-    model = pickle.load(f)
+# Weights extracted from ANN.pkl (Dense 10->8 ReLU, 8->10 ReLU, 10->1 sigmoid).
+# Pure NumPy inference: no TensorFlow needed, tiny memory, instant startup.
+_w = np.load(os.path.join(BASE_DIR, "weights.npz"))
+W1, b1, W2, b2, W3, b3 = (_w[k] for k in ("W1", "b1", "W2", "b2", "W3", "b3"))
+
+
+def predict_proba(x):
+    a = np.maximum(x @ W1 + b1, 0.0)
+    a = np.maximum(a @ W2 + b2, 0.0)
+    z = a @ W3 + b3
+    return 1.0 / (1.0 + np.exp(-z))
 
 # ---------------------------------------------------------------------------
 # HTML (served straight from this file)
@@ -210,7 +214,10 @@ HTML = r"""<!DOCTYPE html>
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({features: inputs.map(i => parseFloat(i.value))})
       });
-      const data = await res.json();
+      const txt = await res.text();
+      let data = {};
+      try { data = JSON.parse(txt); } catch (_) {}
+      if (!txt) throw new Error('Server returned an empty response. Please try again in a moment.');
       if (!res.ok) throw new Error(data.error || 'Prediction failed');
 
       const pct = (data.probability * 100).toFixed(2);
@@ -251,7 +258,7 @@ def predict():
         if not np.isfinite(x).all():
             return jsonify(error="All inputs must be valid numbers."), 400
 
-        prob = float(model.predict(x, verbose=0)[0][0])
+        prob = float(predict_proba(x)[0][0])
         pred = int(prob >= THRESHOLD)
         return jsonify(
             probability=prob,
